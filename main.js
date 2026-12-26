@@ -342,35 +342,33 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
       return pairs;
     };
     const byText = () => {
+      const matchedFirst = /* @__PURE__ */ new Set();
+      const matchedSecond = /* @__PURE__ */ new Set();
       const pairs = [];
-      const used = /* @__PURE__ */ new Set();
-      let from = 0;
-      for (const fh of firstHeadings) {
-        let found = -1;
-        for (let i = from; i < secondHeadings.length; i++) {
-          if (this.headingKey(secondHeadings[i].text, secondHeadings[i].level) === this.headingKey(fh.text, fh.level)) {
-            found = i;
-            break;
-          }
-        }
-        if (found < 0) {
-          const nk = this.headingNumKey(fh.text, fh.level);
-          if (nk) {
-            for (let i = from; i < secondHeadings.length; i++) {
-              if (this.headingNumKey(secondHeadings[i].text, secondHeadings[i].level) === nk) {
-                found = i;
-                break;
-              }
+      const pass = (keyFn) => {
+        for (let fi = 0; fi < firstHeadings.length; fi++) {
+          if (matchedFirst.has(fi)) continue;
+          const fk = keyFn(firstHeadings[fi]);
+          if (!fk) continue;
+          for (let si = 0; si < secondHeadings.length; si++) {
+            if (matchedSecond.has(si)) continue;
+            if (keyFn(secondHeadings[si]) === fk) {
+              pairs.push([firstHeadings[fi].line, secondHeadings[si].line]);
+              matchedFirst.add(fi);
+              matchedSecond.add(si);
+              break;
             }
           }
         }
-        if (found >= 0 && !used.has(found)) {
-          pairs.push([fh.line, secondHeadings[found].line]);
-          used.add(found);
-          from = found + 1;
-        }
+      };
+      pass((h) => this.headingKey(h.text, h.level));
+      pass((h) => this.headingNumKey(h.text, h.level));
+      pairs.sort((a, b) => a[0] - b[0]);
+      const monotonic = [];
+      for (const p of pairs) {
+        if (monotonic.length === 0 || p[1] > monotonic[monotonic.length - 1][1]) monotonic.push(p);
       }
-      return pairs;
+      return monotonic;
     };
     let canonicalPairs;
     if (this.settings.mode === "heading-order") canonicalPairs = byOrder();
@@ -403,14 +401,30 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
   // 標題配對鍵：先去掉編號前綴（一、／1.／第X章）與標點空白再比對；
   // 若標題只剩編號或正文完全不同但編號相同，退回用編號當鍵，
   // 例如「一、小說背景前提」與「一、末日的起因」可依「一」對齊。
+  // 中文數字轉阿拉伯（支援一至九百九十九），無法解析回原字串
+  cnNum(s) {
+    if (/^[0-9.]+$/.test(s)) return s;
+    const digit = { "\u4E00": 1, "\u4E8C": 2, "\u4E09": 3, "\u56DB": 4, "\u4E94": 5, "\u516D": 6, "\u4E03": 7, "\u516B": 8, "\u4E5D": 9 };
+    let total = 0, current = 0;
+    for (const ch of s) {
+      if (digit[ch] !== void 0) current = digit[ch];
+      else if (ch === "\u5341") {
+        total += (current || 1) * 10;
+        current = 0;
+      } else if (ch === "\u767E") {
+        total += (current || 1) * 100;
+        current = 0;
+      } else return s;
+    }
+    return String(total + current);
+  }
   headingKey(text, level) {
     const t = text.trim();
     const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
     const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[0-9]+(?:\.[0-9]+)+\s*|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, "").replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, "");
-    const cn = { "\u4E00": "1", "\u4E8C": "2", "\u4E09": "3", "\u56DB": "4", "\u4E94": "5", "\u516D": "6", "\u4E03": "7", "\u516B": "8", "\u4E5D": "9", "\u5341": "10" };
     const rawNum = num ? num[1] || num[2] || num[3] || "" : "";
-    const normNum = rawNum.split(".").map((p) => cn[p] || p).join(".");
-    if (body) return `text:${level}:${body}`;
+    const normNum = rawNum.split(".").map((p) => this.cnNum(p)).join(".");
+    if (body) return `text:${level}:${normNum}:${body}`;
     return normNum ? `num:${level}:${normNum}` : `text:${level}:${t}`;
   }
   // 編號鍵（完整標題配不到時的第二順位）：層級＋完整編號，中阿數字等價
@@ -418,9 +432,8 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
     const t = text.trim();
     const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
     if (!num) return null;
-    const cn = { "\u4E00": "1", "\u4E8C": "2", "\u4E09": "3", "\u56DB": "4", "\u4E94": "5", "\u516D": "6", "\u4E03": "7", "\u516B": "8", "\u4E5D": "9", "\u5341": "10" };
     const rawNum = num[1] || num[2] || num[3] || "";
-    const normNum = rawNum.split(".").map((p) => cn[p] || p).join(".");
+    const normNum = rawNum.split(".").map((p) => this.cnNum(p)).join(".");
     return `num:${level}:${normNum}`;
   }
   getHeadings(view) {

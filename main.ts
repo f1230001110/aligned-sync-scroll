@@ -387,31 +387,36 @@ export default class SyncScrollPlugin extends Plugin {
 			return pairs;
 		};
 		const byText = () => {
-			// 保序配對：完整標題（層級＋正文）優先，編號鍵其次；
-			// 兩邊都只往後找，配對表單調不交叉。
+			// 全域兩階段配對：先完整標題（層級＋正文）全部配完，
+			// 再用編號鍵補齊未配對的，避免編號搶先配走完整標題的對象。
+			const matchedFirst = new Set<number>();
+			const matchedSecond = new Set<number>();
 			const pairs: Array<[number, number]> = [];
-			const used = new Set<number>();
-			let from = 0;
-			for (const fh of firstHeadings) {
-				let found = -1;
-				for (let i = from; i < secondHeadings.length; i++) {
-					if (this.headingKey(secondHeadings[i].text, secondHeadings[i].level) === this.headingKey(fh.text, fh.level)) { found = i; break; }
-				}
-				if (found < 0) {
-					const nk = this.headingNumKey(fh.text, fh.level);
-					if (nk) {
-						for (let i = from; i < secondHeadings.length; i++) {
-							if (this.headingNumKey(secondHeadings[i].text, secondHeadings[i].level) === nk) { found = i; break; }
+			const pass = (keyFn: (h: { text: string; level: number }) => string | null) => {
+				for (let fi = 0; fi < firstHeadings.length; fi++) {
+					if (matchedFirst.has(fi)) continue;
+					const fk = keyFn(firstHeadings[fi]);
+					if (!fk) continue;
+					for (let si = 0; si < secondHeadings.length; si++) {
+						if (matchedSecond.has(si)) continue;
+						if (keyFn(secondHeadings[si]) === fk) {
+							pairs.push([firstHeadings[fi].line, secondHeadings[si].line]);
+							matchedFirst.add(fi);
+							matchedSecond.add(si);
+							break;
 						}
 					}
 				}
-				if (found >= 0 && !used.has(found)) {
-					pairs.push([fh.line, secondHeadings[found].line]);
-					used.add(found);
-					from = found + 1;
-				}
+			};
+			pass(h => this.headingKey(h.text, h.level));
+			pass(h => this.headingNumKey(h.text, h.level));
+			pairs.sort((a, b) => a[0] - b[0]);
+			// 保序過濾：第二邊行號必須嚴格遞增，交叉的配對捨棄
+			const monotonic: Array<[number, number]> = [];
+			for (const p of pairs) {
+				if (monotonic.length === 0 || p[1] > monotonic[monotonic.length - 1][1]) monotonic.push(p);
 			}
-			return pairs;
+			return monotonic;
 		};
 
 		let canonicalPairs: Array<[number, number]>;
@@ -448,15 +453,29 @@ export default class SyncScrollPlugin extends Plugin {
 	// 標題配對鍵：先去掉編號前綴（一、／1.／第X章）與標點空白再比對；
 	// 若標題只剩編號或正文完全不同但編號相同，退回用編號當鍵，
 	// 例如「一、小說背景前提」與「一、末日的起因」可依「一」對齊。
+
+	// 中文數字轉阿拉伯（支援一至九百九十九），無法解析回原字串
+	cnNum(s: string): string {
+		if (/^[0-9.]+$/.test(s)) return s;
+		const digit: Record<string, number> = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+		let total = 0, current = 0;
+		for (const ch of s) {
+			if (digit[ch] !== undefined) current = digit[ch];
+			else if (ch === '十') { total += (current || 1) * 10; current = 0; }
+			else if (ch === '百') { total += (current || 1) * 100; current = 0; }
+			else return s;
+		}
+		return String(total + current);
+	}
+
 	headingKey(text: string, level: number): string {
 		const t = text.trim();
 		const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
 		const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[0-9]+(?:\.[0-9]+)+\s*|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, '')
 			.replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, '');
-		const cn: Record<string, string> = { '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9', '十': '10' };
 		const rawNum = num ? (num[1] || num[2] || num[3] || '') : '';
-		const normNum = rawNum.split('.').map(p => cn[p] || p).join('.');
-		if (body) return `text:${level}:${body}`;
+		const normNum = rawNum.split('.').map(p => this.cnNum(p)).join('.');
+		if (body) return `text:${level}:${normNum}:${body}`;
 		return normNum ? `num:${level}:${normNum}` : `text:${level}:${t}`;
 	}
 
@@ -465,9 +484,8 @@ export default class SyncScrollPlugin extends Plugin {
 		const t = text.trim();
 		const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
 		if (!num) return null;
-		const cn: Record<string, string> = { '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9', '十': '10' };
 		const rawNum = num[1] || num[2] || num[3] || '';
-		const normNum = rawNum.split('.').map(p => cn[p] || p).join('.');
+		const normNum = rawNum.split('.').map(p => this.cnNum(p)).join('.');
 		return `num:${level}:${normNum}`;
 	}
 
