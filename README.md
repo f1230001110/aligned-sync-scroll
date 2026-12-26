@@ -1,5 +1,7 @@
 # Aligned Sync Scroll
 
+[繁體中文說明](README.zh-TW.md)
+
 Synchronize scrolling between two panes in Obsidian — with optional **start lines**, so each file can begin at a different line and still scroll together.
 
 Most sync-scroll plugins assume both files start at the top. Aligned Sync Scroll lets you mark where each file should start: put your cursor (or scroll position) at the line you want in file A, mark it as start line A, do the same in file B, and from then on the two panes scroll in alignment from those points.
