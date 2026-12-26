@@ -6,6 +6,7 @@ interface SyncScrollSettings {
 	startLineB: number;
 	filePathA: string;
 	filePathB: string;
+	mode: 'start-line' | 'heading-order' | 'heading-text' | 'heading-auto';
 }
 
 const DEFAULT_SETTINGS: SyncScrollSettings = {
@@ -13,7 +14,8 @@ const DEFAULT_SETTINGS: SyncScrollSettings = {
 	startLineA: 0,
 	startLineB: 0,
 	filePathA: '',
-	filePathB: ''
+	filePathB: '',
+	mode: 'start-line'
 }
 
 export default class SyncScrollPlugin extends Plugin {
@@ -30,8 +32,9 @@ export default class SyncScrollPlugin extends Plugin {
 		// 添加狀態欄項目
 		this.statusBarItem = this.addStatusBarItem();
 		this.statusBarItem.style.cursor = 'pointer';
-		this.statusBarItem.title = '點擊切換同步滾動';
+		this.statusBarItem.title = '左鍵：開關同步；右鍵：切換同步模式';
 		this.registerDomEvent(this.statusBarItem, 'click', () => this.toggleSyncScroll());
+		this.registerDomEvent(this.statusBarItem, 'contextmenu', (evt: MouseEvent) => { evt.preventDefault(); this.cycleMode(); });
 		this.updateStatusBar();
 
 		// 添加命令
@@ -41,6 +44,12 @@ export default class SyncScrollPlugin extends Plugin {
 			callback: () => {
 				this.toggleSyncScroll();
 			}
+		});
+
+		this.addCommand({
+			id: 'cycle-sync-mode',
+			name: '切換同步模式（起始行／標題順序／標題文字／標題自動）',
+			callback: () => this.cycleMode()
 		});
 
 		// 用 checkCallback 而非 editorCallback：editorCallback 命令只在編輯模式
@@ -111,7 +120,23 @@ export default class SyncScrollPlugin extends Plugin {
 	}
 
 	updateStatusBar() {
-		this.statusBarItem.setText(this.settings.enabled ? '🔄 同步滾動: 開' : '🔄 同步滾動: 關');
+		const modeLabel = {
+			'start-line': '起始行',
+			'heading-order': '標題順序',
+			'heading-text': '標題文字',
+			'heading-auto': '標題自動'
+		}[this.settings.mode];
+		this.statusBarItem.setText(this.settings.enabled ? `🔄 同步滾動: 開（${modeLabel}）` : '🔄 同步滾動: 關');
+	}
+
+	cycleMode() {
+		const order: SyncScrollSettings['mode'][] = ['start-line', 'heading-order', 'heading-text', 'heading-auto'];
+		const next = order[(order.indexOf(this.settings.mode) + 1) % order.length];
+		this.settings.mode = next;
+		this.saveSettings();
+		const label = { 'start-line': '起始行對齊', 'heading-order': '標題對齊（依順序）', 'heading-text': '標題對齊（依文字）', 'heading-auto': '標題對齊（自動）' }[next];
+		new Notice(`同步模式：${label}`);
+		if (this.settings.enabled) this.setupSyncScroll();
 	}
 
 	toggleSyncScroll() {
@@ -297,6 +322,14 @@ export default class SyncScrollPlugin extends Plugin {
 		if (sourceScrollDom.scrollTop <= 0) { setTarget(0); return; }
 		if (sourceScrollDom.scrollTop >= sourceMax) { setTarget(targetMax); return; }
 
+		if (this.settings.mode !== 'start-line') {
+			const mapped = this.mapByHeadings(sourceView, sourceScrollDom, targetView, targetScrollDom, sourceMax, targetMax);
+			if (mapped !== null) { setTarget(mapped); return; }
+			// 沒有可用標題時退回比例同步
+			setTarget((sourceScrollDom.scrollTop / sourceMax) * targetMax);
+			return;
+		}
+
 		if (sourceStartLine <= 0 && targetStartLine <= 0) {
 			setTarget((sourceScrollDom.scrollTop / sourceMax) * targetMax);
 			return;
@@ -329,6 +362,96 @@ export default class SyncScrollPlugin extends Plugin {
 			targetTop = targetTop * p;
 		}
 		setTarget(targetTop);
+	}
+
+
+	// 標題對齊模式：把兩邊標題當錨點分段映射。
+	// heading-order 依順序配對；heading-text 依標題文字配對；
+	// heading-auto 先用文字配對，配不到兩對以上時退回依順序。
+	mapByHeadings(sourceView: MarkdownView, sourceScrollDom: HTMLElement, targetView: MarkdownView, targetScrollDom: HTMLElement, sourceMax: number, targetMax: number): number | null {
+		const sourceHeadings = this.getHeadings(sourceView);
+		const targetHeadings = this.getHeadings(targetView);
+		if (sourceHeadings.length === 0 || targetHeadings.length === 0) return null;
+
+		const byOrder = () => {
+			const pairs: Array<[number, number]> = [];
+			const n = Math.min(sourceHeadings.length, targetHeadings.length);
+			for (let i = 0; i < n; i++) pairs.push([sourceHeadings[i].line, targetHeadings[i].line]);
+			return pairs;
+		};
+		const byText = () => {
+			const pairs: Array<[number, number]> = [];
+			let from = 0;
+			for (const sh of sourceHeadings) {
+				for (let i = from; i < targetHeadings.length; i++) {
+					if (this.headingKey(targetHeadings[i].text) === this.headingKey(sh.text)) {
+						pairs.push([sh.line, targetHeadings[i].line]);
+						from = i + 1;
+						break;
+					}
+				}
+			}
+			return pairs;
+		};
+
+		let linePairs: Array<[number, number]>;
+		if (this.settings.mode === 'heading-order') linePairs = byOrder();
+		else if (this.settings.mode === 'heading-text') linePairs = byText();
+		else { linePairs = byText(); if (linePairs.length < 2) linePairs = byOrder(); }
+		if (linePairs.length === 0) return null;
+
+		// 錨點像素座標，含開頭與結尾，維持單調遞增
+		const anchors: Array<[number, number]> = [[0, 0]];
+		for (const [sl, tl] of linePairs) {
+			const sp = Math.min(this.getLineTop(sourceView, sourceScrollDom, sl), sourceMax);
+			const tp = Math.min(this.getLineTop(targetView, targetScrollDom, tl), targetMax);
+			const last = anchors[anchors.length - 1];
+			if (sp > last[0] && tp >= last[1]) anchors.push([sp, tp]);
+		}
+		anchors.push([sourceMax, targetMax]);
+
+		const top = sourceScrollDom.scrollTop;
+		for (let i = 1; i < anchors.length; i++) {
+			if (top <= anchors[i][0]) {
+				const [x0, y0] = anchors[i - 1];
+				const [x1, y1] = anchors[i];
+				return x1 > x0 ? y0 + ((top - x0) / (x1 - x0)) * (y1 - y0) : y1;
+			}
+		}
+		return targetMax;
+	}
+
+	// 標題配對鍵：先去掉編號前綴（一、／1.／第X章）與標點空白再比對；
+	// 若標題只剩編號或正文完全不同但編號相同，退回用編號當鍵，
+	// 例如「一、小說背景前提」與「一、末日的起因」可依「一」對齊。
+	headingKey(text: string): string {
+		const t = text.trim();
+		const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+		const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, '')
+			.replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, '');
+		if (body && num) return 'num:' + (num[1] || num[2]);
+		return 'text:' + (body || t);
+	}
+
+	getHeadings(view: MarkdownView): Array<{ line: number; text: string }> {
+		try {
+			const cache = (this.app as any).metadataCache?.getFileCache?.(view.file);
+			if (cache?.headings?.length) {
+				return cache.headings.map((h: any) => ({
+					line: h.position.start.line,
+					text: String(h.heading || '').trim()
+				}));
+			}
+		} catch (e) { /* 落到下方逐行解析 */ }
+		const headings: Array<{ line: number; text: string }> = [];
+		try {
+			const count = view.editor.lineCount();
+			for (let i = 0; i < count; i++) {
+				const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(view.editor.getLine(i));
+				if (m) headings.push({ line: i, text: m[1].trim() });
+			}
+		} catch (e) { /* 取不到就回空陣列，呼叫端退回比例同步 */ }
+		return headings;
 	}
 
 	// 取得指定行在捲動容器中的實際像素位置（考量自動換行與字體大小）
@@ -459,6 +582,21 @@ class SyncScrollSettingTab extends PluginSettingTab {
 					} else {
 						this.plugin.cleanupScrollListeners();
 					}
+				}));
+
+
+		new Setting(containerEl)
+			.setName('同步模式')
+			.setDesc('起始行：依標記的起始行對齊（未標記時比例同步）。標題對齊：依兩份文件的標題結構對齊，可選依順序、依文字或自動。')
+			.addDropdown(dropdown => dropdown
+				.addOption('start-line', '起始行對齊')
+				.addOption('heading-order', '標題對齊（依順序）')
+				.addOption('heading-text', '標題對齊（依文字）')
+				.addOption('heading-auto', '標題對齊（自動）')
+				.setValue(this.plugin.settings.mode)
+				.onChange(async (value) => {
+					this.plugin.settings.mode = value as SyncScrollSettings['mode'];
+					await this.plugin.saveSettings();
 				}));
 
 		new Setting(containerEl)

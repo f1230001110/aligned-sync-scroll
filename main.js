@@ -35,7 +35,8 @@ var DEFAULT_SETTINGS = {
   startLineA: 0,
   startLineB: 0,
   filePathA: "",
-  filePathB: ""
+  filePathB: "",
+  mode: "start-line"
 };
 var SyncScrollPlugin = class extends import_obsidian.Plugin {
   constructor() {
@@ -50,8 +51,12 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
     await this.loadSettings();
     this.statusBarItem = this.addStatusBarItem();
     this.statusBarItem.style.cursor = "pointer";
-    this.statusBarItem.title = "\u9EDE\u64CA\u5207\u63DB\u540C\u6B65\u6EFE\u52D5";
+    this.statusBarItem.title = "\u5DE6\u9375\uFF1A\u958B\u95DC\u540C\u6B65\uFF1B\u53F3\u9375\uFF1A\u5207\u63DB\u540C\u6B65\u6A21\u5F0F";
     this.registerDomEvent(this.statusBarItem, "click", () => this.toggleSyncScroll());
+    this.registerDomEvent(this.statusBarItem, "contextmenu", (evt) => {
+      evt.preventDefault();
+      this.cycleMode();
+    });
     this.updateStatusBar();
     this.addCommand({
       id: "toggle-sync-scroll",
@@ -59,6 +64,11 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
       callback: () => {
         this.toggleSyncScroll();
       }
+    });
+    this.addCommand({
+      id: "cycle-sync-mode",
+      name: "\u5207\u63DB\u540C\u6B65\u6A21\u5F0F\uFF08\u8D77\u59CB\u884C\uFF0F\u6A19\u984C\u9806\u5E8F\uFF0F\u6A19\u984C\u6587\u5B57\uFF0F\u6A19\u984C\u81EA\u52D5\uFF09",
+      callback: () => this.cycleMode()
     });
     this.addCommand({
       id: "set-start-line-a",
@@ -112,7 +122,22 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
     this.updateStatusBar();
   }
   updateStatusBar() {
-    this.statusBarItem.setText(this.settings.enabled ? "\u{1F504} \u540C\u6B65\u6EFE\u52D5: \u958B" : "\u{1F504} \u540C\u6B65\u6EFE\u52D5: \u95DC");
+    const modeLabel = {
+      "start-line": "\u8D77\u59CB\u884C",
+      "heading-order": "\u6A19\u984C\u9806\u5E8F",
+      "heading-text": "\u6A19\u984C\u6587\u5B57",
+      "heading-auto": "\u6A19\u984C\u81EA\u52D5"
+    }[this.settings.mode];
+    this.statusBarItem.setText(this.settings.enabled ? `\u{1F504} \u540C\u6B65\u6EFE\u52D5: \u958B\uFF08${modeLabel}\uFF09` : "\u{1F504} \u540C\u6B65\u6EFE\u52D5: \u95DC");
+  }
+  cycleMode() {
+    const order = ["start-line", "heading-order", "heading-text", "heading-auto"];
+    const next = order[(order.indexOf(this.settings.mode) + 1) % order.length];
+    this.settings.mode = next;
+    this.saveSettings();
+    const label = { "start-line": "\u8D77\u59CB\u884C\u5C0D\u9F4A", "heading-order": "\u6A19\u984C\u5C0D\u9F4A\uFF08\u4F9D\u9806\u5E8F\uFF09", "heading-text": "\u6A19\u984C\u5C0D\u9F4A\uFF08\u4F9D\u6587\u5B57\uFF09", "heading-auto": "\u6A19\u984C\u5C0D\u9F4A\uFF08\u81EA\u52D5\uFF09" }[next];
+    new import_obsidian.Notice(`\u540C\u6B65\u6A21\u5F0F\uFF1A${label}`);
+    if (this.settings.enabled) this.setupSyncScroll();
   }
   toggleSyncScroll() {
     this.settings.enabled = !this.settings.enabled;
@@ -263,6 +288,15 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
       setTarget(targetMax);
       return;
     }
+    if (this.settings.mode !== "start-line") {
+      const mapped = this.mapByHeadings(sourceView, sourceScrollDom, targetView, targetScrollDom, sourceMax, targetMax);
+      if (mapped !== null) {
+        setTarget(mapped);
+        return;
+      }
+      setTarget(sourceScrollDom.scrollTop / sourceMax * targetMax);
+      return;
+    }
     if (sourceStartLine <= 0 && targetStartLine <= 0) {
       setTarget(sourceScrollDom.scrollTop / sourceMax * targetMax);
       return;
@@ -287,6 +321,92 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
       targetTop = targetTop * p;
     }
     setTarget(targetTop);
+  }
+  // 標題對齊模式：把兩邊標題當錨點分段映射。
+  // heading-order 依順序配對；heading-text 依標題文字配對；
+  // heading-auto 先用文字配對，配不到兩對以上時退回依順序。
+  mapByHeadings(sourceView, sourceScrollDom, targetView, targetScrollDom, sourceMax, targetMax) {
+    const sourceHeadings = this.getHeadings(sourceView);
+    const targetHeadings = this.getHeadings(targetView);
+    if (sourceHeadings.length === 0 || targetHeadings.length === 0) return null;
+    const byOrder = () => {
+      const pairs = [];
+      const n = Math.min(sourceHeadings.length, targetHeadings.length);
+      for (let i = 0; i < n; i++) pairs.push([sourceHeadings[i].line, targetHeadings[i].line]);
+      return pairs;
+    };
+    const byText = () => {
+      const pairs = [];
+      let from = 0;
+      for (const sh of sourceHeadings) {
+        for (let i = from; i < targetHeadings.length; i++) {
+          if (this.headingKey(targetHeadings[i].text) === this.headingKey(sh.text)) {
+            pairs.push([sh.line, targetHeadings[i].line]);
+            from = i + 1;
+            break;
+          }
+        }
+      }
+      return pairs;
+    };
+    let linePairs;
+    if (this.settings.mode === "heading-order") linePairs = byOrder();
+    else if (this.settings.mode === "heading-text") linePairs = byText();
+    else {
+      linePairs = byText();
+      if (linePairs.length < 2) linePairs = byOrder();
+    }
+    if (linePairs.length === 0) return null;
+    const anchors = [[0, 0]];
+    for (const [sl, tl] of linePairs) {
+      const sp = Math.min(this.getLineTop(sourceView, sourceScrollDom, sl), sourceMax);
+      const tp = Math.min(this.getLineTop(targetView, targetScrollDom, tl), targetMax);
+      const last = anchors[anchors.length - 1];
+      if (sp > last[0] && tp >= last[1]) anchors.push([sp, tp]);
+    }
+    anchors.push([sourceMax, targetMax]);
+    const top = sourceScrollDom.scrollTop;
+    for (let i = 1; i < anchors.length; i++) {
+      if (top <= anchors[i][0]) {
+        const [x0, y0] = anchors[i - 1];
+        const [x1, y1] = anchors[i];
+        return x1 > x0 ? y0 + (top - x0) / (x1 - x0) * (y1 - y0) : y1;
+      }
+    }
+    return targetMax;
+  }
+  // 標題配對鍵：先去掉編號前綴（一、／1.／第X章）與標點空白再比對；
+  // 若標題只剩編號或正文完全不同但編號相同，退回用編號當鍵，
+  // 例如「一、小說背景前提」與「一、末日的起因」可依「一」對齊。
+  headingKey(text) {
+    const t = text.trim();
+    const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+    const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, "").replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, "");
+    if (body && num) return "num:" + (num[1] || num[2]);
+    return "text:" + (body || t);
+  }
+  getHeadings(view) {
+    var _a, _b, _c;
+    try {
+      const cache = (_b = (_a = this.app.metadataCache) == null ? void 0 : _a.getFileCache) == null ? void 0 : _b.call(_a, view.file);
+      if ((_c = cache == null ? void 0 : cache.headings) == null ? void 0 : _c.length) {
+        return cache.headings.map((h) => ({
+          line: h.position.start.line,
+          text: String(h.heading || "").trim()
+        }));
+      }
+    } catch (e) {
+    }
+    const headings = [];
+    try {
+      const count = view.editor.lineCount();
+      for (let i = 0; i < count; i++) {
+        const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(view.editor.getLine(i));
+        if (m) headings.push({ line: i, text: m[1].trim() });
+      }
+    } catch (e) {
+    }
+    return headings;
   }
   // 取得指定行在捲動容器中的實際像素位置（考量自動換行與字體大小）
   getLineTop(view, scrollDom, line) {
@@ -391,6 +511,10 @@ var SyncScrollSettingTab = class extends import_obsidian.PluginSettingTab {
       } else {
         this.plugin.cleanupScrollListeners();
       }
+    }));
+    new import_obsidian.Setting(containerEl).setName("\u540C\u6B65\u6A21\u5F0F").setDesc("\u8D77\u59CB\u884C\uFF1A\u4F9D\u6A19\u8A18\u7684\u8D77\u59CB\u884C\u5C0D\u9F4A\uFF08\u672A\u6A19\u8A18\u6642\u6BD4\u4F8B\u540C\u6B65\uFF09\u3002\u6A19\u984C\u5C0D\u9F4A\uFF1A\u4F9D\u5169\u4EFD\u6587\u4EF6\u7684\u6A19\u984C\u7D50\u69CB\u5C0D\u9F4A\uFF0C\u53EF\u9078\u4F9D\u9806\u5E8F\u3001\u4F9D\u6587\u5B57\u6216\u81EA\u52D5\u3002").addDropdown((dropdown) => dropdown.addOption("start-line", "\u8D77\u59CB\u884C\u5C0D\u9F4A").addOption("heading-order", "\u6A19\u984C\u5C0D\u9F4A\uFF08\u4F9D\u9806\u5E8F\uFF09").addOption("heading-text", "\u6A19\u984C\u5C0D\u9F4A\uFF08\u4F9D\u6587\u5B57\uFF09").addOption("heading-auto", "\u6A19\u984C\u5C0D\u9F4A\uFF08\u81EA\u52D5\uFF09").setValue(this.plugin.settings.mode).onChange(async (value) => {
+      this.plugin.settings.mode = value;
+      await this.plugin.saveSettings();
     }));
     new import_obsidian.Setting(containerEl).setName("\u6587\u4EF6A\u8D77\u59CB\u884C").setDesc("\u6587\u4EF6A\u7684\u540C\u6B65\u8D77\u59CB\u884C\u865F\uFF08\u5F9E1\u958B\u59CB\uFF0C1\u8868\u793A\u5F9E\u6587\u4EF6\u958B\u982D\u540C\u6B65\uFF09").addText((text) => text.setPlaceholder("1").setValue((this.plugin.settings.startLineA + 1).toString()).onChange(async (value) => {
       const lineNumber = parseInt(value) || 1;

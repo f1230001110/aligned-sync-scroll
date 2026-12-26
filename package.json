@@ -1,6 +1,6 @@
 {
 	"name": "aligned-sync-scroll",
-	"version": "1.1.1",
+	"version": "1.2.0",
 	"description": "Synchronize scrolling between two panes, with optional start lines so each file can begin at a different line.",
 	"main": "main.js",
 	"scripts": {
