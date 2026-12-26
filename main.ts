@@ -457,7 +457,14 @@ export default class SyncScrollPlugin extends Plugin {
 	// 中文數字轉阿拉伯（支援一至九百九十九），無法解析回原字串
 	cnNum(s: string): string {
 		if (/^[0-9.]+$/.test(s)) return s;
-		const digit: Record<string, number> = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+		const digit: Record<string, number> = { '零': 0, '〇': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+		if (/[零〇]/.test(s)) {
+			// 逐位書寫（一〇一）與百位補零（一百零一）分開處理。
+			if (/^[一二三四五六七八九][零〇一二三四五六七八九]{1,2}$/.test(s)) {
+				return Array.from(s, ch => digit[ch]).join('');
+			}
+			if (!/^[一二三四五六七八九]百[零〇][一二三四五六七八九]$/.test(s)) return s;
+		}
 		let total = 0, current = 0;
 		for (const ch of s) {
 			if (digit[ch] !== undefined) current = digit[ch];
@@ -470,8 +477,8 @@ export default class SyncScrollPlugin extends Plugin {
 
 	headingKey(text: string, level: number): string {
 		const t = text.trim();
-		const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
-		const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[0-9]+(?:\.[0-9]+)+\s*|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, '')
+		const num = /^(?:第\s*([0-9零〇一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9零〇一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+		const body = t.replace(/^(?:第\s*[0-9零〇一二三四五六七八九十百]+\s*[章節部篇]|[0-9]+(?:\.[0-9]+)+\s*|[（(]?[0-9零〇一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, '')
 			.replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, '');
 		const rawNum = num ? (num[1] || num[2] || num[3] || '') : '';
 		const normNum = rawNum.split('.').map(p => this.cnNum(p)).join('.');
@@ -482,7 +489,7 @@ export default class SyncScrollPlugin extends Plugin {
 	// 編號鍵（完整標題配不到時的第二順位）：層級＋完整編號，中阿數字等價
 	headingNumKey(text: string, level: number): string | null {
 		const t = text.trim();
-		const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+		const num = /^(?:第\s*([0-9零〇一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9零〇一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
 		if (!num) return null;
 		const rawNum = num[1] || num[2] || num[3] || '';
 		const normNum = rawNum.split('.').map(p => this.cnNum(p)).join('.');

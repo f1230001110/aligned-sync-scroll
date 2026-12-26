@@ -69,6 +69,20 @@ async function check(label,fn){
  await check('L1 全域完整標題優先於編號（茶特 P2）',async()=>{const{A,B,plugin:p}=setup();await p.onload();const H=(lines)=>lines.map(([line,text])=>({heading:text,level:1,position:{start:{line}}}));p.app.metadataCache={getFileCache:f=>({headings:f.path==='A.md'?H([[100,'1.乙']]):H([[10,'1.甲'],[60,'1.乙']])})};p.settings.mode='heading-text';p.toggleSyncScroll();A.scroll.scroll(2000);flush();assert.equal(B.scroll.scrollTop,1200);});
  await check('L2 正文相同優先完整編號（茶特 P2）',async()=>{const{A,B,plugin:p}=setup();await p.onload();const H=(lines)=>lines.map(([line,text])=>({heading:text,level:1,position:{start:{line}}}));p.app.metadataCache={getFileCache:f=>({headings:f.path==='A.md'?H([[100,'1.2 前言']]):H([[10,'1.1 前言'],[60,'1.2 前言']])})};p.settings.mode='heading-text';p.toggleSyncScroll();A.scroll.scroll(2000);flush();assert.equal(B.scroll.scrollTop,1200);});
  await check('L3 中文數字超過十（茶特 P3）',async()=>{const{A,B,plugin:p}=setup();await p.onload();const H=(lines)=>lines.map(([line,text])=>({heading:text,level:1,position:{start:{line}}}));p.app.metadataCache={getFileCache:f=>({headings:f.path==='A.md'?H([[100,'第十一章 甲']]):H([[60,'11.乙']])})};p.settings.mode='heading-text';p.toggleSyncScroll();A.scroll.scroll(2000);flush();assert.equal(B.scroll.scrollTop,1200);});
+ await check('L4 含零與〇的章節編號',async()=>{
+  const {A,B,plugin:p}=setup();
+  await p.onload();
+  p.settings.mode='heading-text';
+  p.toggleSyncScroll();
+  const h=(line,heading)=>({heading,level:1,position:{start:{line}}});
+  for(const [cn,n] of [['一百零一',101],['一百〇九',109],['九百零九',909],['一〇一',101]]){
+   p.app.metadataCache={getFileCache:f=>({headings:f===A.file?[h(100,'第'+cn+'章 甲')]:[h(30,n+'.乙')]})};
+   B.scroll.scroll(0);flush();
+   A.scroll.scroll(2000);flush();
+   assert.equal(B.scroll.scrollTop,600,cn);
+   assert.equal(p.headingKey(cn+'、甲',1),p.headingKey(n+'.甲',1));
+  }
+ });
  console.log('TOTAL',passes,'PASS',fails,'FAIL');
  if(fails)process.exitCode=1;
 })();
