@@ -404,7 +404,13 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
   // 中文數字轉阿拉伯（支援一至九百九十九），無法解析回原字串
   cnNum(s) {
     if (/^[0-9.]+$/.test(s)) return s;
-    const digit = { "\u4E00": 1, "\u4E8C": 2, "\u4E09": 3, "\u56DB": 4, "\u4E94": 5, "\u516D": 6, "\u4E03": 7, "\u516B": 8, "\u4E5D": 9 };
+    const digit = { "\u96F6": 0, "\u3007": 0, "\u4E00": 1, "\u4E8C": 2, "\u4E09": 3, "\u56DB": 4, "\u4E94": 5, "\u516D": 6, "\u4E03": 7, "\u516B": 8, "\u4E5D": 9 };
+    if (/[零〇]/.test(s)) {
+      if (/^[一二三四五六七八九][零〇一二三四五六七八九]{1,2}$/.test(s)) {
+        return Array.from(s, (ch) => digit[ch]).join("");
+      }
+      if (!/^[一二三四五六七八九]百[零〇][一二三四五六七八九]$/.test(s)) return s;
+    }
     let total = 0, current = 0;
     for (const ch of s) {
       if (digit[ch] !== void 0) current = digit[ch];
@@ -420,8 +426,8 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
   }
   headingKey(text, level) {
     const t = text.trim();
-    const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
-    const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[0-9]+(?:\.[0-9]+)+\s*|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, "").replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, "");
+    const num = /^(?:第\s*([0-9零〇一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9零〇一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+    const body = t.replace(/^(?:第\s*[0-9零〇一二三四五六七八九十百]+\s*[章節部篇]|[0-9]+(?:\.[0-9]+)+\s*|[（(]?[0-9零〇一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, "").replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, "");
     const rawNum = num ? num[1] || num[2] || num[3] || "" : "";
     const normNum = rawNum.split(".").map((p) => this.cnNum(p)).join(".");
     if (body) return `text:${level}:${normNum}:${body}`;
@@ -430,7 +436,7 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
   // 編號鍵（完整標題配不到時的第二順位）：層級＋完整編號，中阿數字等價
   headingNumKey(text, level) {
     const t = text.trim();
-    const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+    const num = /^(?:第\s*([0-9零〇一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9零〇一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
     if (!num) return null;
     const rawNum = num[1] || num[2] || num[3] || "";
     const normNum = rawNum.split(".").map((p) => this.cnNum(p)).join(".");
