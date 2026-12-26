@@ -1,0 +1,189 @@
+/* Obsidian Sync Scroll Plugin Styles */
+
+/* 狀態欄樣式 */
+.status-bar-item.plugin-sync-scroll {
+    cursor: pointer;
+    transition: opacity 0.2s ease;
+}
+
+.status-bar-item.plugin-sync-scroll:hover {
+    opacity: 0.8;
+}
+
+/* 同步滾動啟用時的狀態欄樣式 */
+.status-bar-item.plugin-sync-scroll.enabled {
+    color: var(--text-accent);
+}
+
+/* 設置頁面樣式 */
+.sync-scroll-settings {
+    padding: 20px;
+}
+
+.sync-scroll-settings h2 {
+    margin-bottom: 20px;
+    color: var(--text-normal);
+}
+
+.sync-scroll-settings h3 {
+    margin-top: 30px;
+    margin-bottom: 15px;
+    color: var(--text-muted);
+    font-size: 1.1em;
+}
+
+.sync-scroll-settings .setting-item {
+    margin-bottom: 20px;
+}
+
+.sync-scroll-settings .setting-item-description {
+    color: var(--text-muted);
+    font-size: 0.9em;
+    margin-top: 5px;
+}
+
+/* 使用說明樣式 */
+.sync-scroll-instructions {
+    background: var(--background-secondary);
+    border-radius: 8px;
+    padding: 15px;
+    margin-top: 20px;
+}
+
+.sync-scroll-instructions p {
+    margin-bottom: 10px;
+}
+
+.sync-scroll-instructions ul {
+    margin-left: 20px;
+    margin-bottom: 15px;
+}
+
+.sync-scroll-instructions li {
+    margin-bottom: 5px;
+    color: var(--text-muted);
+}
+
+.sync-scroll-instructions strong {
+    color: var(--text-normal);
+}
+
+/* 編輯器同步指示器 */
+.cm-editor.sync-scroll-active {
+    position: relative;
+}
+
+.cm-editor.sync-scroll-active::before {
+    content: "🔄";
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 1000;
+    background: var(--background-primary);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+    opacity: 0.7;
+    pointer-events: none;
+}
+
+/* 起始行標記 */
+.sync-scroll-start-line-marker {
+    position: absolute;
+    left: -20px;
+    width: 16px;
+    height: 16px;
+    background: var(--text-accent);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    color: white;
+    z-index: 100;
+}
+
+.sync-scroll-start-line-marker::before {
+    content: "📍";
+}
+
+/* 響應式設計 */
+@media (max-width: 768px) {
+    .sync-scroll-settings {
+        padding: 15px;
+    }
+    
+    .sync-scroll-instructions {
+        padding: 12px;
+    }
+    
+    .cm-editor.sync-scroll-active::before {
+        top: 5px;
+        right: 5px;
+        font-size: 10px;
+        padding: 1px 4px;
+    }
+}
+
+/* 深色主題適配 */
+.theme-dark .sync-scroll-instructions {
+    background: var(--background-secondary-alt);
+}
+
+.theme-dark .status-bar-item.plugin-sync-scroll.enabled {
+    color: var(--text-accent-hover);
+}
+
+/* 淺色主題適配 */
+.theme-light .sync-scroll-instructions {
+    background: var(--background-secondary);
+    border: 1px solid var(--background-modifier-border);
+}
+
+/* 動畫效果 */
+.sync-scroll-fade-in {
+    animation: syncScrollFadeIn 0.3s ease-in-out;
+}
+
+@keyframes syncScrollFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(-5px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* 滾動同步時的視覺反饋 */
+.cm-editor.sync-scroll-syncing {
+    transition: box-shadow 0.2s ease;
+    box-shadow: 0 0 0 2px var(--text-accent-hover);
+}
+
+/* 設置項目的特殊樣式 */
+.setting-item.sync-scroll-toggle {
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    padding: 15px;
+    background: var(--background-secondary);
+}
+
+.setting-item.sync-scroll-toggle .setting-item-name {
+    font-weight: 600;
+    color: var(--text-accent);
+}
+
+/* 命令面板中的插件命令樣式 */
+.suggestion-item[data-id*="sync-scroll"] .suggestion-content {
+    display: flex;
+    align-items: center;
+}
+
+.suggestion-item[data-id*="sync-scroll"] .suggestion-content::before {
+    content: "🔄";
+    margin-right: 8px;
+    font-size: 14px;
+}
+

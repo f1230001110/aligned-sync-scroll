@@ -1,0 +1,23 @@
+{
+	"name": "aligned-sync-scroll",
+	"version": "1.1.0",
+	"description": "Synchronize scrolling between two panes, with optional start lines so each file can begin at a different line.",
+	"main": "main.js",
+	"scripts": {
+		"dev": "node esbuild.config.mjs",
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"test": "node test-plugin.js",
+		"version": "node version-bump.mjs && git add manifest.json versions.json"
+	},
+	"keywords": [],
+	"author": "f1230001110",
+	"license": "MIT",
+	"devDependencies": {
+		"@types/node": "^26.6.12",
+		"builtin-modules": "^5.5.0",
+		"esbuild": "^0.28.2",
+		"obsidian": "^1.16.0",
+		"tslib": "^2.9.1",
+		"typescript": "^7.1.2"
+	}
+}

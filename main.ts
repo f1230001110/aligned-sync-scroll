@@ -1,0 +1,498 @@
+import { App, MarkdownFileInfo, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, WorkspaceLeaf } from 'obsidian';
+
+interface SyncScrollSettings {
+	enabled: boolean;
+	startLineA: number;
+	startLineB: number;
+	filePathA: string;
+	filePathB: string;
+}
+
+const DEFAULT_SETTINGS: SyncScrollSettings = {
+	enabled: false,
+	startLineA: 0,
+	startLineB: 0,
+	filePathA: '',
+	filePathB: ''
+}
+
+export default class SyncScrollPlugin extends Plugin {
+	declare settings: SyncScrollSettings;
+	statusBarItem!: HTMLElement;
+	scrollListeners: Array<() => void> = [];
+	// 記錄上一次由插件程式設定捲動位置的目標，用來分辨「同步造成的捲動事件」
+	// 與使用者真的捲動，避免互相觸發，又不漏掉快速捲動的後續事件。
+	lastProgrammatic: { dom: HTMLElement; top: number; at: number } | null = null;
+	
+	async onload() {
+		await this.loadSettings();
+
+		// 添加狀態欄項目
+		this.statusBarItem = this.addStatusBarItem();
+		this.statusBarItem.style.cursor = 'pointer';
+		this.statusBarItem.title = '點擊切換同步滾動';
+		this.registerDomEvent(this.statusBarItem, 'click', () => this.toggleSyncScroll());
+		this.updateStatusBar();
+
+		// 添加命令
+		this.addCommand({
+			id: 'toggle-sync-scroll',
+			name: '切換同步滾動',
+			callback: () => {
+				this.toggleSyncScroll();
+			}
+		});
+
+		// 用 checkCallback 而非 editorCallback：editorCallback 命令只在編輯模式
+		// 出現在命令面板，閱讀模式對照文件時反而標不了起始行。
+		this.addCommand({
+			id: 'set-start-line-a',
+			name: '設定文件A起始行',
+			checkCallback: (checking: boolean) => {
+				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+				if (!view) return false;
+				if (!checking) this.setStartLineFromView('A', view);
+				return true;
+			}
+		});
+
+		this.addCommand({
+			id: 'set-start-line-b',
+			name: '設定文件B起始行',
+			checkCallback: (checking: boolean) => {
+				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+				if (!view) return false;
+				if (!checking) this.setStartLineFromView('B', view);
+				return true;
+			}
+		});
+
+		// 添加設置頁面
+		this.addSettingTab(new SyncScrollSettingTab(this.app, this));
+
+		// 監聽工作區變化
+		this.registerEvent(
+			this.app.workspace.on('layout-change', () => {
+				if (this.settings.enabled) {
+					this.setupSyncScroll();
+				}
+			})
+		);
+
+		// 監聽文件切換
+		this.registerEvent(
+			this.app.workspace.on('active-leaf-change', () => {
+				if (this.settings.enabled) {
+					this.setupSyncScroll();
+				}
+			})
+		);
+
+		// 重新載入時若保存的狀態是開啟，等版面就緒就直接註冊監聽，
+		// 不要等下一次版面或分頁切換事件（狀態列顯示開卻沒同步）。
+		this.app.workspace.onLayoutReady(() => {
+			if (this.settings.enabled) {
+				this.setupSyncScroll();
+			}
+		});
+	}
+
+	onunload() {
+		this.cleanupScrollListeners();
+	}
+
+	async loadSettings() {
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+	}
+
+	async saveSettings() {
+		await this.saveData(this.settings);
+		this.updateStatusBar();
+	}
+
+	updateStatusBar() {
+		this.statusBarItem.setText(this.settings.enabled ? '🔄 同步滾動: 開' : '🔄 同步滾動: 關');
+	}
+
+	toggleSyncScroll() {
+		this.settings.enabled = !this.settings.enabled;
+		this.saveSettings();
+		
+		if (this.settings.enabled) {
+			this.setupSyncScroll();
+			new Notice('同步滾動已開啟');
+		} else {
+			this.cleanupScrollListeners();
+			new Notice('同步滾動已關閉');
+		}
+	}
+
+	// 編輯模式取游標所在行；閱讀模式沒有游標，取畫面最上方可見區塊的行號。
+	setStartLineFromView(file: 'A' | 'B', view: MarkdownView) {
+		let lineNumber = 0;
+		if (view.getMode() === 'preview') {
+			lineNumber = this.getFirstVisibleLine(view);
+		} else {
+			lineNumber = view.editor.getCursor().line;
+		}
+		this.setStartLine(file, lineNumber, view);
+	}
+
+	getFirstVisibleLine(view: MarkdownView): number {
+		const scrollDom = this.getScrollDom(view);
+		if (!scrollDom) return 0;
+		const found = this.findFirstVisibleLine(view, scrollDom);
+		if (found !== null) return found;
+		// 找不到行號標記（例如整篇是一個大段落）時，用捲動比例估算
+		try {
+			const lineCount = Math.max(1, view.editor.lineCount());
+			return Math.min(lineCount - 1, Math.round((scrollDom.scrollTop / scrollDom.scrollHeight) * lineCount));
+		} catch (e) {
+			return 0;
+		}
+	}
+
+	// Obsidian 閱讀模式是虛擬捲動，畫面上的 data-line 只有清單項目的相對行號，
+	// 不可當絕對行號用；改讀 renderer 的 sections（每段有起始行與高度）。
+	getPreviewSections(view: MarkdownView): Array<{ startLine: number; lines: number; height: number }> | null {
+		try {
+			const renderer = (view as any).previewMode?.renderer;
+			const sections = renderer?.sections;
+			if (!Array.isArray(sections) || sections.length === 0) return null;
+			const topSpace = typeof renderer.topSpace === 'number' ? renderer.topSpace : 0;
+			const out: Array<{ startLine: number; lines: number; height: number }> = [];
+			if (topSpace > 0) out.push({ startLine: 0, lines: 0, height: topSpace });
+			for (const s of sections) {
+				if (typeof s?.start?.line !== 'number' || typeof s?.height !== 'number') return null;
+				out.push({ startLine: s.start.line, lines: s.lines || 0, height: s.height });
+			}
+			return out;
+		} catch (e) {
+			return null;
+		}
+	}
+
+	// 找第一個與可視範圍相交的區塊；畫面頂部落在區塊間留白時，
+	// 取留白下方第一個區塊（已離開畫面的上一區塊不算）。
+	// 完全沒有行號標記時回傳 null，交給呼叫端估算。
+	findFirstVisibleLine(view: MarkdownView, scrollDom: HTMLElement): number | null {
+		const sections = this.getPreviewSections(view);
+		if (sections) {
+			let acc = 0;
+			for (const s of sections) {
+				if (acc + s.height > scrollDom.scrollTop) {
+					if (s.lines <= 0 || s.height <= 0) return s.startLine;
+					const frac = Math.max(0, (scrollDom.scrollTop - acc) / s.height);
+					return s.startLine + Math.min(s.lines - 1, Math.floor(frac * s.lines));
+				}
+				acc += s.height;
+			}
+			return sections[sections.length - 1].startLine;
+		}
+		const domRect = scrollDom.getBoundingClientRect();
+		const blocks = Array.from(view.containerEl.querySelectorAll<HTMLElement>('[data-line]'))
+			.map(el => ({ line: parseInt(el.dataset.line || '-1', 10), rect: el.getBoundingClientRect() }))
+			.filter(b => b.line >= 0)
+			.sort((a, b) => a.line - b.line);
+		if (blocks.length === 0) return null;
+		for (const b of blocks) {
+			if (b.rect.bottom > domRect.top) return b.line;
+		}
+		return blocks[blocks.length - 1].line;
+	}
+
+	setStartLine(file: 'A' | 'B', lineNumber: number, view: MarkdownFileInfo | MarkdownView) {
+		const filePath = view.file?.path || '';
+		
+		if (file === 'A') {
+			this.settings.startLineA = lineNumber;
+			this.settings.filePathA = filePath;
+		} else {
+			this.settings.startLineB = lineNumber;
+			this.settings.filePathB = filePath;
+		}
+		
+		this.saveSettings();
+		new Notice(`文件${file}起始行已設定為第${lineNumber + 1}行`);
+	}
+
+	setupSyncScroll() {
+		this.cleanupScrollListeners();
+		
+		if (!this.settings.enabled) return;
+
+		const markdownViews = this.getMarkdownViews();
+		if (markdownViews.length < 2) {
+			return;
+		}
+
+		// 優先用標記起始行時存下的檔名配對，開三個以上分頁也不會配錯；
+		// 沒標記或找不到對應分頁時，退回取前兩個。
+		const byPath = (path: string) => path
+			? markdownViews.find(v => v.file?.path === path)
+			: undefined;
+		let viewA = byPath(this.settings.filePathA);
+		let viewB = byPath(this.settings.filePathB);
+		if (!viewA || !viewB || viewA === viewB) {
+			viewA = markdownViews[0];
+			viewB = markdownViews[1];
+		}
+		
+		// 獲取滾動容器（編輯模式與閱讀模式各有不同的捲動元素）
+		const scrollDomA = this.getScrollDom(viewA);
+		const scrollDomB = this.getScrollDom(viewB);
+
+		if (!scrollDomA || !scrollDomB) return;
+
+		// 創建滾動監聽器：只忽略插件自己設定捲動位置引發的回聲事件，
+		// 使用者的快速連續捲動每一筆都即時同步，不再用時間鎖丟棄。
+		const makeHandler = (
+			sourceView: MarkdownView, sourceDom: HTMLElement,
+			targetView: MarkdownView, targetDom: HTMLElement,
+			sourceFile: 'A' | 'B', targetFile: 'A' | 'B'
+		) => () => {
+			const echo = this.lastProgrammatic;
+			if (echo && echo.dom === sourceDom
+				&& Math.abs(sourceDom.scrollTop - echo.top) < 2
+				&& Date.now() - echo.at < 200) {
+				return;
+			}
+			try {
+				this.syncScroll(sourceView, sourceDom, targetView, targetDom, sourceFile, targetFile);
+			} catch (e) {
+				// 同步失敗不能留下鎖定狀態，下一次捲動仍可重試
+			}
+		};
+
+		const onScrollA = makeHandler(viewA, scrollDomA, viewB, scrollDomB, 'A', 'B');
+		const onScrollB = makeHandler(viewB, scrollDomB, viewA, scrollDomA, 'B', 'A');
+
+		// 添加事件監聽器
+		scrollDomA.addEventListener('scroll', onScrollA);
+		scrollDomB.addEventListener('scroll', onScrollB);
+
+		// 保存清理函數
+		this.scrollListeners.push(() => {
+			scrollDomA.removeEventListener('scroll', onScrollA);
+			scrollDomB.removeEventListener('scroll', onScrollB);
+		});
+	}
+
+	syncScroll(sourceView: MarkdownView, sourceScrollDom: HTMLElement, targetView: MarkdownView, targetScrollDom: HTMLElement, sourceFile: 'A' | 'B', targetFile: 'A' | 'B') {
+		const sourceMax = sourceScrollDom.scrollHeight - sourceScrollDom.clientHeight;
+		const targetMax = targetScrollDom.scrollHeight - targetScrollDom.clientHeight;
+		if (sourceMax <= 0 || targetMax <= 0) return;
+
+		const sourceStartLine = sourceFile === 'A' ? this.settings.startLineA : this.settings.startLineB;
+		const targetStartLine = targetFile === 'A' ? this.settings.startLineA : this.settings.startLineB;
+
+		const setTarget = (top: number) => {
+			const clamped = Math.max(0, Math.min(top, targetMax));
+			this.lastProgrammatic = { dom: targetScrollDom, top: clamped, at: Date.now() };
+			targetScrollDom.scrollTop = clamped;
+		};
+
+		// 捲到最頂／最底時兩邊一起到頂／到底，
+		// 避免錨點太接近文末、無法置頂時另一邊停在錨點不到底。
+		if (sourceScrollDom.scrollTop <= 0) { setTarget(0); return; }
+		if (sourceScrollDom.scrollTop >= sourceMax) { setTarget(targetMax); return; }
+
+		if (sourceStartLine <= 0 && targetStartLine <= 0) {
+			setTarget((sourceScrollDom.scrollTop / sourceMax) * targetMax);
+			return;
+		}
+
+		// 以兩邊起始行的實際像素位置為錨點，分段比例映射：
+		// 起始行之前對齊文件開頭與錨點，之後對齊錨點與文件結尾。
+		const sourceBaseRaw = this.getLineTop(sourceView, sourceScrollDom, sourceStartLine);
+		const sourceBase = Math.min(sourceBaseRaw, sourceMax);
+		const targetBase = Math.min(this.getLineTop(targetView, targetScrollDom, targetStartLine), targetMax);
+		const top = sourceScrollDom.scrollTop;
+
+		let targetTop: number;
+		if (top <= sourceBase) {
+			targetTop = sourceBase > 0 ? (top / sourceBase) * targetBase : targetBase;
+		} else {
+			const progress = (top - sourceBase) / Math.max(1, sourceMax - sourceBase);
+			targetTop = targetBase + progress * (targetMax - targetBase);
+		}
+
+		// 錨點無法置頂（太接近文末）或錨點在開頭時，分段映射與到頂／到底
+		// 之間會有落差；在最後／最初一個畫面高度內漸進混合到頂／到底，
+		// 避免捲動 1px 造成另一邊大幅跳動。
+		const blend = Math.min(sourceScrollDom.clientHeight, sourceMax / 2);
+		if (blend > 0 && sourceBaseRaw > sourceMax && top > sourceMax - blend) {
+			const p = (top - (sourceMax - blend)) / blend;
+			targetTop = targetTop * (1 - p) + targetMax * p;
+		} else if (blend > 0 && sourceBase <= 0 && targetBase > 0 && top < blend) {
+			const p = top / blend;
+			targetTop = targetTop * p;
+		}
+		setTarget(targetTop);
+	}
+
+	// 取得指定行在捲動容器中的實際像素位置（考量自動換行與字體大小）
+	getLineTop(view: MarkdownView, scrollDom: HTMLElement, line: number): number {
+		if (line <= 0) return 0;
+		try {
+			if (view.getMode() === 'preview') {
+				const sections = this.getPreviewSections(view);
+				if (sections) {
+					let acc = 0;
+					for (const s of sections) {
+						if (s.lines > 0 && line < s.startLine + s.lines) {
+							return acc + ((line - s.startLine) / s.lines) * s.height;
+						}
+						acc += s.height;
+					}
+					return acc;
+				}
+				const blocks = Array.from(view.containerEl.querySelectorAll<HTMLElement>('[data-line]'));
+				let best: HTMLElement | null = null;
+				let bestLine = -1;
+				for (const el of blocks) {
+					const l = parseInt(el.dataset.line || '-1', 10);
+					if (l <= line && l > bestLine) {
+						best = el;
+						bestLine = l;
+					}
+				}
+				if (best) {
+					const rect = best.getBoundingClientRect();
+					const domRect = scrollDom.getBoundingClientRect();
+					// 已找到精準行位置就優先用它；取不到總行數時用行高估算剩餘行，
+					// 不要讓例外落到整篇估算、更不要假定整篇只有一行。
+					let perLine = 0;
+					try {
+						perLine = scrollDom.scrollHeight / Math.max(1, view.editor.lineCount());
+					} catch (e) {
+						perLine = parseFloat(getComputedStyle(scrollDom).lineHeight) || 20;
+					}
+					return rect.top - domRect.top + scrollDom.scrollTop + (line - bestLine) * perLine;
+				}
+			} else {
+				const cm = (view.editor as any).cm;
+				if (cm && typeof cm.lineBlockAt === 'function') {
+					const offset = view.editor.posToOffset({ line, ch: 0 });
+					const block = cm.lineBlockAt(offset);
+					// lineBlockAt 的 top 以文件內容區為原點，捲動座標還包含上下 padding
+					const paddingTop = parseFloat(getComputedStyle(cm.contentDOM).paddingTop) || 0;
+					return block.top + paddingTop;
+				}
+			}
+		} catch (e) {
+			// 落到下方估算
+		}
+		try {
+			const lineCount = Math.max(1, view.editor.lineCount());
+			return (line / lineCount) * scrollDom.scrollHeight;
+		} catch (e) {
+			// 取不到總行數時用行高估算，不要假定整篇只有一行
+			const lineHeight = parseFloat(getComputedStyle(scrollDom).lineHeight) || 20;
+			return Math.min(scrollDom.scrollHeight, line * lineHeight);
+		}
+	}
+	getMarkdownViews(): MarkdownView[] {
+		const views: MarkdownView[] = [];
+
+		this.app.workspace.iterateAllLeaves((leaf: WorkspaceLeaf) => {
+			if (leaf.view instanceof MarkdownView) {
+				views.push(leaf.view);
+			}
+		});
+
+		return views;
+	}
+
+	getScrollDom(view: MarkdownView): HTMLElement | null {
+		if (view.getMode() === 'preview') {
+			return view.containerEl.querySelector('.markdown-preview-view');
+		}
+		const cm = (view.editor as any).cm;
+		if (!cm) return null;
+		return cm.scrollDOM || cm.dom.querySelector('.cm-scroller');
+	}
+
+	cleanupScrollListeners() {
+		this.scrollListeners.forEach(cleanup => cleanup());
+		this.scrollListeners = [];
+	}
+}
+
+class SyncScrollSettingTab extends PluginSettingTab {
+	plugin: SyncScrollPlugin;
+
+	constructor(app: App, plugin: SyncScrollPlugin) {
+		super(app, plugin);
+		this.plugin = plugin;
+	}
+
+	display(): void {
+		const {containerEl} = this;
+
+		containerEl.empty();
+
+		containerEl.createEl('h2', {text: '同步滾動設置'});
+
+		new Setting(containerEl)
+			.setName('啟用同步滾動')
+			.setDesc('開啟或關閉兩個文件之間的同步滾動')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.enabled)
+				.onChange(async (value) => {
+					this.plugin.settings.enabled = value;
+					await this.plugin.saveSettings();
+					
+					if (value) {
+						this.plugin.setupSyncScroll();
+					} else {
+						this.plugin.cleanupScrollListeners();
+					}
+				}));
+
+		new Setting(containerEl)
+			.setName('文件A起始行')
+			.setDesc('文件A的同步起始行號（從1開始，1表示從文件開頭同步）')
+			.addText(text => text
+				.setPlaceholder('1')
+				.setValue((this.plugin.settings.startLineA + 1).toString())
+				.onChange(async (value) => {
+					const lineNumber = parseInt(value) || 1;
+					this.plugin.settings.startLineA = Math.max(0, lineNumber - 1);
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('文件B起始行')
+			.setDesc('文件B的同步起始行號（從1開始，1表示從文件開頭同步）')
+			.addText(text => text
+				.setPlaceholder('1')
+				.setValue((this.plugin.settings.startLineB + 1).toString())
+				.onChange(async (value) => {
+					const lineNumber = parseInt(value) || 1;
+					this.plugin.settings.startLineB = Math.max(0, lineNumber - 1);
+					await this.plugin.saveSettings();
+				}));
+
+		containerEl.createEl('h3', {text: '使用說明'});
+		
+		const instructions = containerEl.createEl('div');
+		instructions.innerHTML = `
+			<p><strong>基本使用：</strong></p>
+			<ul>
+				<li>1. 開啟兩個文件的分屏視圖</li>
+				<li>2. 使用命令面板或點擊狀態欄切換同步滾動</li>
+				<li>3. 在任一文件中滾動，另一文件會自動同步</li>
+			</ul>
+			<p><strong>起始行同步：</strong></p>
+			<ul>
+				<li>1. 在文件A中將光標移到想要的起始行</li>
+				<li>2. 執行"設定文件A起始行"命令</li>
+				<li>3. 在文件B中將光標移到想要的起始行</li>
+				<li>4. 執行"設定文件B起始行"命令</li>
+				<li>5. 現在滾動會從設定的起始行開始同步</li>
+			</ul>
+		`;
+	}
+}
+
