@@ -351,7 +351,14 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
         views.push(leaf.view);
       }
     });
-    return views;
+    const visible = views.filter((v) => this.isViewVisible(v));
+    return visible.length >= 2 ? visible : views;
+  }
+  isViewVisible(view) {
+    const el = view.containerEl;
+    if (!el || typeof el.getBoundingClientRect !== "function") return true;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
   }
   getScrollDom(view) {
     if (view.getMode() === "preview") {

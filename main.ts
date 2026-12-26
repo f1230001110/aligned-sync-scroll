@@ -401,7 +401,18 @@ export default class SyncScrollPlugin extends Plugin {
 			}
 		});
 
-		return views;
+		// 只配對畫面上看得到的分頁：同一個窗格裡沒被選中的分頁
+		// 也算一個 leaf，若照順序取前兩個，隱藏分頁會搶走配對，
+		// 使用者捲看得到的兩邊反而沒反應（2026-12-26 使用者真機回報）。
+		const visible = views.filter(v => this.isViewVisible(v));
+		return visible.length >= 2 ? visible : views;
+	}
+
+	isViewVisible(view: MarkdownView): boolean {
+		const el = view.containerEl as HTMLElement | undefined;
+		if (!el || typeof el.getBoundingClientRect !== 'function') return true;
+		const rect = el.getBoundingClientRect();
+		return rect.width > 0 && rect.height > 0;
 	}
 
 	getScrollDom(view: MarkdownView): HTMLElement | null {

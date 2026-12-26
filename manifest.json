@@ -1,7 +1,7 @@
 {
 	"id": "aligned-sync-scroll",
 	"name": "Aligned Sync Scroll",
-	"version": "1.1.0",
+	"version": "1.1.1",
 	"minAppVersion": "0.15.0",
 	"description": "Synchronize scrolling between two panes, with optional start lines so each file can begin at a different line.",
 	"author": "f1230001110",
