@@ -369,44 +369,68 @@ export default class SyncScrollPlugin extends Plugin {
 	// heading-order 依順序配對；heading-text 依標題文字配對；
 	// heading-auto 先用文字配對，配不到兩對以上時退回依順序。
 	mapByHeadings(sourceView: MarkdownView, sourceScrollDom: HTMLElement, targetView: MarkdownView, targetScrollDom: HTMLElement, sourceMax: number, targetMax: number): number | null {
-		const sourceHeadings = this.getHeadings(sourceView);
-		const targetHeadings = this.getHeadings(targetView);
-		if (sourceHeadings.length === 0 || targetHeadings.length === 0) return null;
+		// 配對表必須與捲動方向無關：以檔名順序決定正向，
+		// 反向捲動時交換同一組錨點，避免兩邊標題順序不同時來回跳。
+		const sourcePath = sourceView.file?.path || '';
+		const targetPath = targetView.file?.path || '';
+		const flipped = sourcePath > targetPath;
+		const firstView = flipped ? targetView : sourceView;
+		const secondView = flipped ? sourceView : targetView;
+		const firstHeadings = this.getHeadings(firstView);
+		const secondHeadings = this.getHeadings(secondView);
+		if (firstHeadings.length === 0 || secondHeadings.length === 0) return null;
 
 		const byOrder = () => {
 			const pairs: Array<[number, number]> = [];
-			const n = Math.min(sourceHeadings.length, targetHeadings.length);
-			for (let i = 0; i < n; i++) pairs.push([sourceHeadings[i].line, targetHeadings[i].line]);
+			const n = Math.min(firstHeadings.length, secondHeadings.length);
+			for (let i = 0; i < n; i++) pairs.push([firstHeadings[i].line, secondHeadings[i].line]);
 			return pairs;
 		};
 		const byText = () => {
+			// 保序配對：完整標題（層級＋正文）優先，編號鍵其次；
+			// 兩邊都只往後找，配對表單調不交叉。
 			const pairs: Array<[number, number]> = [];
+			const used = new Set<number>();
 			let from = 0;
-			for (const sh of sourceHeadings) {
-				for (let i = from; i < targetHeadings.length; i++) {
-					if (this.headingKey(targetHeadings[i].text) === this.headingKey(sh.text)) {
-						pairs.push([sh.line, targetHeadings[i].line]);
-						from = i + 1;
-						break;
+			for (const fh of firstHeadings) {
+				let found = -1;
+				for (let i = from; i < secondHeadings.length; i++) {
+					if (this.headingKey(secondHeadings[i].text, secondHeadings[i].level) === this.headingKey(fh.text, fh.level)) { found = i; break; }
+				}
+				if (found < 0) {
+					const nk = this.headingNumKey(fh.text, fh.level);
+					if (nk) {
+						for (let i = from; i < secondHeadings.length; i++) {
+							if (this.headingNumKey(secondHeadings[i].text, secondHeadings[i].level) === nk) { found = i; break; }
+						}
 					}
+				}
+				if (found >= 0 && !used.has(found)) {
+					pairs.push([fh.line, secondHeadings[found].line]);
+					used.add(found);
+					from = found + 1;
 				}
 			}
 			return pairs;
 		};
 
-		let linePairs: Array<[number, number]>;
-		if (this.settings.mode === 'heading-order') linePairs = byOrder();
-		else if (this.settings.mode === 'heading-text') linePairs = byText();
-		else { linePairs = byText(); if (linePairs.length < 2) linePairs = byOrder(); }
-		if (linePairs.length === 0) return null;
+		let canonicalPairs: Array<[number, number]>;
+		if (this.settings.mode === 'heading-order') canonicalPairs = byOrder();
+		else if (this.settings.mode === 'heading-text') canonicalPairs = byText();
+		else { canonicalPairs = byText(); if (canonicalPairs.length < 2) canonicalPairs = byOrder(); }
+		if (canonicalPairs.length === 0) return null;
+		const linePairs = flipped ? canonicalPairs.map(([a, b]) => [b, a] as [number, number]) : canonicalPairs;
 
-		// 錨點像素座標，含開頭與結尾，維持單調遞增
+		// 錨點像素座標，含開頭與結尾，兩側嚴格遞增；
+		// 不可置頂的末端錨點（像素超過最大捲動量）直接排除，
+		// 由最後一個可用錨點平滑映射到結尾，避免頁尾跳動。
 		const anchors: Array<[number, number]> = [[0, 0]];
 		for (const [sl, tl] of linePairs) {
-			const sp = Math.min(this.getLineTop(sourceView, sourceScrollDom, sl), sourceMax);
-			const tp = Math.min(this.getLineTop(targetView, targetScrollDom, tl), targetMax);
+			const sp = this.getLineTop(sourceView, sourceScrollDom, sl);
+			const tp = this.getLineTop(targetView, targetScrollDom, tl);
+			if (sp >= sourceMax || tp >= targetMax) continue;
 			const last = anchors[anchors.length - 1];
-			if (sp > last[0] && tp >= last[1]) anchors.push([sp, tp]);
+			if (sp > last[0] && tp > last[1]) anchors.push([sp, tp]);
 		}
 		anchors.push([sourceMax, targetMax]);
 
@@ -424,31 +448,46 @@ export default class SyncScrollPlugin extends Plugin {
 	// 標題配對鍵：先去掉編號前綴（一、／1.／第X章）與標點空白再比對；
 	// 若標題只剩編號或正文完全不同但編號相同，退回用編號當鍵，
 	// 例如「一、小說背景前提」與「一、末日的起因」可依「一」對齊。
-	headingKey(text: string): string {
+	headingKey(text: string, level: number): string {
 		const t = text.trim();
-		const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
-		const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, '')
+		const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+		const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[0-9]+(?:\.[0-9]+)+\s*|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, '')
 			.replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, '');
-		if (body && num) return 'num:' + (num[1] || num[2]);
-		return 'text:' + (body || t);
+		const cn: Record<string, string> = { '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9', '十': '10' };
+		const rawNum = num ? (num[1] || num[2] || num[3] || '') : '';
+		const normNum = rawNum.split('.').map(p => cn[p] || p).join('.');
+		if (body) return `text:${level}:${body}`;
+		return normNum ? `num:${level}:${normNum}` : `text:${level}:${t}`;
 	}
 
-	getHeadings(view: MarkdownView): Array<{ line: number; text: string }> {
+	// 編號鍵（完整標題配不到時的第二順位）：層級＋完整編號，中阿數字等價
+	headingNumKey(text: string, level: number): string | null {
+		const t = text.trim();
+		const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+		if (!num) return null;
+		const cn: Record<string, string> = { '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9', '十': '10' };
+		const rawNum = num[1] || num[2] || num[3] || '';
+		const normNum = rawNum.split('.').map(p => cn[p] || p).join('.');
+		return `num:${level}:${normNum}`;
+	}
+
+	getHeadings(view: MarkdownView): Array<{ line: number; text: string; level: number }> {
 		try {
 			const cache = (this.app as any).metadataCache?.getFileCache?.(view.file);
 			if (cache?.headings?.length) {
 				return cache.headings.map((h: any) => ({
 					line: h.position.start.line,
-					text: String(h.heading || '').trim()
+					text: String(h.heading || '').trim(),
+					level: h.level || 1
 				}));
 			}
 		} catch (e) { /* 落到下方逐行解析 */ }
-		const headings: Array<{ line: number; text: string }> = [];
+		const headings: Array<{ line: number; text: string; level: number }> = [];
 		try {
 			const count = view.editor.lineCount();
 			for (let i = 0; i < count; i++) {
-				const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(view.editor.getLine(i));
-				if (m) headings.push({ line: i, text: m[1].trim() });
+				const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(view.editor.getLine(i));
+				if (m) headings.push({ line: i, text: m[2].trim(), level: m[1].length });
 			}
 		} catch (e) { /* 取不到就回空陣列，呼叫端退回比例同步 */ }
 		return headings;

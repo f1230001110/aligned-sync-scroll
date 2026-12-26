@@ -326,43 +326,68 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
   // heading-order 依順序配對；heading-text 依標題文字配對；
   // heading-auto 先用文字配對，配不到兩對以上時退回依順序。
   mapByHeadings(sourceView, sourceScrollDom, targetView, targetScrollDom, sourceMax, targetMax) {
-    const sourceHeadings = this.getHeadings(sourceView);
-    const targetHeadings = this.getHeadings(targetView);
-    if (sourceHeadings.length === 0 || targetHeadings.length === 0) return null;
+    var _a, _b;
+    const sourcePath = ((_a = sourceView.file) == null ? void 0 : _a.path) || "";
+    const targetPath = ((_b = targetView.file) == null ? void 0 : _b.path) || "";
+    const flipped = sourcePath > targetPath;
+    const firstView = flipped ? targetView : sourceView;
+    const secondView = flipped ? sourceView : targetView;
+    const firstHeadings = this.getHeadings(firstView);
+    const secondHeadings = this.getHeadings(secondView);
+    if (firstHeadings.length === 0 || secondHeadings.length === 0) return null;
     const byOrder = () => {
       const pairs = [];
-      const n = Math.min(sourceHeadings.length, targetHeadings.length);
-      for (let i = 0; i < n; i++) pairs.push([sourceHeadings[i].line, targetHeadings[i].line]);
+      const n = Math.min(firstHeadings.length, secondHeadings.length);
+      for (let i = 0; i < n; i++) pairs.push([firstHeadings[i].line, secondHeadings[i].line]);
       return pairs;
     };
     const byText = () => {
       const pairs = [];
+      const used = /* @__PURE__ */ new Set();
       let from = 0;
-      for (const sh of sourceHeadings) {
-        for (let i = from; i < targetHeadings.length; i++) {
-          if (this.headingKey(targetHeadings[i].text) === this.headingKey(sh.text)) {
-            pairs.push([sh.line, targetHeadings[i].line]);
-            from = i + 1;
+      for (const fh of firstHeadings) {
+        let found = -1;
+        for (let i = from; i < secondHeadings.length; i++) {
+          if (this.headingKey(secondHeadings[i].text, secondHeadings[i].level) === this.headingKey(fh.text, fh.level)) {
+            found = i;
             break;
           }
+        }
+        if (found < 0) {
+          const nk = this.headingNumKey(fh.text, fh.level);
+          if (nk) {
+            for (let i = from; i < secondHeadings.length; i++) {
+              if (this.headingNumKey(secondHeadings[i].text, secondHeadings[i].level) === nk) {
+                found = i;
+                break;
+              }
+            }
+          }
+        }
+        if (found >= 0 && !used.has(found)) {
+          pairs.push([fh.line, secondHeadings[found].line]);
+          used.add(found);
+          from = found + 1;
         }
       }
       return pairs;
     };
-    let linePairs;
-    if (this.settings.mode === "heading-order") linePairs = byOrder();
-    else if (this.settings.mode === "heading-text") linePairs = byText();
+    let canonicalPairs;
+    if (this.settings.mode === "heading-order") canonicalPairs = byOrder();
+    else if (this.settings.mode === "heading-text") canonicalPairs = byText();
     else {
-      linePairs = byText();
-      if (linePairs.length < 2) linePairs = byOrder();
+      canonicalPairs = byText();
+      if (canonicalPairs.length < 2) canonicalPairs = byOrder();
     }
-    if (linePairs.length === 0) return null;
+    if (canonicalPairs.length === 0) return null;
+    const linePairs = flipped ? canonicalPairs.map(([a, b]) => [b, a]) : canonicalPairs;
     const anchors = [[0, 0]];
     for (const [sl, tl] of linePairs) {
-      const sp = Math.min(this.getLineTop(sourceView, sourceScrollDom, sl), sourceMax);
-      const tp = Math.min(this.getLineTop(targetView, targetScrollDom, tl), targetMax);
+      const sp = this.getLineTop(sourceView, sourceScrollDom, sl);
+      const tp = this.getLineTop(targetView, targetScrollDom, tl);
+      if (sp >= sourceMax || tp >= targetMax) continue;
       const last = anchors[anchors.length - 1];
-      if (sp > last[0] && tp >= last[1]) anchors.push([sp, tp]);
+      if (sp > last[0] && tp > last[1]) anchors.push([sp, tp]);
     }
     anchors.push([sourceMax, targetMax]);
     const top = sourceScrollDom.scrollTop;
@@ -378,12 +403,25 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
   // 標題配對鍵：先去掉編號前綴（一、／1.／第X章）與標點空白再比對；
   // 若標題只剩編號或正文完全不同但編號相同，退回用編號當鍵，
   // 例如「一、小說背景前提」與「一、末日的起因」可依「一」對齊。
-  headingKey(text) {
+  headingKey(text, level) {
     const t = text.trim();
-    const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
-    const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, "").replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, "");
-    if (body && num) return "num:" + (num[1] || num[2]);
-    return "text:" + (body || t);
+    const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+    const body = t.replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章節部篇]|[0-9]+(?:\.[0-9]+)+\s*|[（(]?[0-9一二三四五六七八九十百]+[）)]?\s*[、.．:：\-—])\s*/, "").replace(/[\s，。、；：！？「」『』（）()【】\[\]·・\-—_]/g, "");
+    const cn = { "\u4E00": "1", "\u4E8C": "2", "\u4E09": "3", "\u56DB": "4", "\u4E94": "5", "\u516D": "6", "\u4E03": "7", "\u516B": "8", "\u4E5D": "9", "\u5341": "10" };
+    const rawNum = num ? num[1] || num[2] || num[3] || "" : "";
+    const normNum = rawNum.split(".").map((p) => cn[p] || p).join(".");
+    if (body) return `text:${level}:${body}`;
+    return normNum ? `num:${level}:${normNum}` : `text:${level}:${t}`;
+  }
+  // 編號鍵（完整標題配不到時的第二順位）：層級＋完整編號，中阿數字等價
+  headingNumKey(text, level) {
+    const t = text.trim();
+    const num = /^(?:第\s*([0-9一二三四五六七八九十百]+)\s*[章節部篇]|([0-9]+(?:\.[0-9]+)+)|[（(]?([0-9一二三四五六七八九十百]+)[）)]?\s*[、.．:：\-—])/.exec(t);
+    if (!num) return null;
+    const cn = { "\u4E00": "1", "\u4E8C": "2", "\u4E09": "3", "\u56DB": "4", "\u4E94": "5", "\u516D": "6", "\u4E03": "7", "\u516B": "8", "\u4E5D": "9", "\u5341": "10" };
+    const rawNum = num[1] || num[2] || num[3] || "";
+    const normNum = rawNum.split(".").map((p) => cn[p] || p).join(".");
+    return `num:${level}:${normNum}`;
   }
   getHeadings(view) {
     var _a, _b, _c;
@@ -392,7 +430,8 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
       if ((_c = cache == null ? void 0 : cache.headings) == null ? void 0 : _c.length) {
         return cache.headings.map((h) => ({
           line: h.position.start.line,
-          text: String(h.heading || "").trim()
+          text: String(h.heading || "").trim(),
+          level: h.level || 1
         }));
       }
     } catch (e) {
@@ -401,8 +440,8 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
     try {
       const count = view.editor.lineCount();
       for (let i = 0; i < count; i++) {
-        const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(view.editor.getLine(i));
-        if (m) headings.push({ line: i, text: m[1].trim() });
+        const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(view.editor.getLine(i));
+        if (m) headings.push({ line: i, text: m[2].trim(), level: m[1].length });
       }
     } catch (e) {
     }
