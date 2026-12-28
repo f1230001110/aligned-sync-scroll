@@ -31,7 +31,7 @@ export default class SyncScrollPlugin extends Plugin {
 
 		// 添加狀態欄項目
 		this.statusBarItem = this.addStatusBarItem();
-		this.statusBarItem.style.cursor = 'pointer';
+		this.statusBarItem.addClass('plugin-sync-scroll');
 		this.statusBarItem.title = '左鍵：開關同步；右鍵：切換同步模式';
 		this.registerDomEvent(this.statusBarItem, 'click', () => this.toggleSyncScroll());
 		this.registerDomEvent(this.statusBarItem, 'contextmenu', (evt: MouseEvent) => { evt.preventDefault(); this.cycleMode(); });
@@ -630,7 +630,7 @@ class SyncScrollSettingTab extends PluginSettingTab {
 
 		containerEl.empty();
 
-		containerEl.createEl('h2', {text: '同步滾動設置'});
+		new Setting(containerEl).setName('同步滾動設置').setHeading();
 
 		new Setting(containerEl)
 			.setName('啟用同步滾動')
@@ -687,25 +687,16 @@ class SyncScrollSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 
-		containerEl.createEl('h3', {text: '使用說明'});
+		new Setting(containerEl).setName('使用說明').setHeading();
 		
-		const instructions = containerEl.createEl('div');
-		instructions.innerHTML = `
-			<p><strong>基本使用：</strong></p>
-			<ul>
-				<li>1. 開啟兩個文件的分屏視圖</li>
-				<li>2. 使用命令面板或點擊狀態欄切換同步滾動</li>
-				<li>3. 在任一文件中滾動，另一文件會自動同步</li>
-			</ul>
-			<p><strong>起始行同步：</strong></p>
-			<ul>
-				<li>1. 在文件A中將光標移到想要的起始行</li>
-				<li>2. 執行"設定文件A起始行"命令</li>
-				<li>3. 在文件B中將光標移到想要的起始行</li>
-				<li>4. 執行"設定文件B起始行"命令</li>
-				<li>5. 現在滾動會從設定的起始行開始同步</li>
-			</ul>
-		`;
+		const instructions = containerEl.createDiv();
+		const addSection = (title: string, items: string[]) => {
+			instructions.createEl('p').createEl('strong', {text: title});
+			const ul = instructions.createEl('ul');
+			items.forEach(item => ul.createEl('li', {text: item}));
+		};
+		addSection('基本使用：', ['1. 開啟兩個文件的分屏視圖','2. 使用命令面板或點擊狀態欄切換同步滾動','3. 在任一文件中滾動，另一文件會自動同步']);
+		addSection('起始行同步：', ['1. 在文件A中將光標移到想要的起始行','2. 執行「設定文件A起始行」命令','3. 在文件B中將光標移到想要的起始行','4. 執行「設定文件B起始行」命令','5. 現在滾動會從設定的起始行開始同步']);
 	}
 }
 

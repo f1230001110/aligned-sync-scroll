@@ -50,7 +50,7 @@ var SyncScrollPlugin = class extends import_obsidian.Plugin {
   async onload() {
     await this.loadSettings();
     this.statusBarItem = this.addStatusBarItem();
-    this.statusBarItem.style.cursor = "pointer";
+    this.statusBarItem.addClass("plugin-sync-scroll");
     this.statusBarItem.title = "\u5DE6\u9375\uFF1A\u958B\u95DC\u540C\u6B65\uFF1B\u53F3\u9375\uFF1A\u5207\u63DB\u540C\u6B65\u6A21\u5F0F";
     this.registerDomEvent(this.statusBarItem, "click", () => this.toggleSyncScroll());
     this.registerDomEvent(this.statusBarItem, "contextmenu", (evt) => {
@@ -560,7 +560,7 @@ var SyncScrollSettingTab = class extends import_obsidian.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "\u540C\u6B65\u6EFE\u52D5\u8A2D\u7F6E" });
+    new import_obsidian.Setting(containerEl).setName("\u540C\u6B65\u6EFE\u52D5\u8A2D\u7F6E").setHeading();
     new import_obsidian.Setting(containerEl).setName("\u555F\u7528\u540C\u6B65\u6EFE\u52D5").setDesc("\u958B\u555F\u6216\u95DC\u9589\u5169\u500B\u6587\u4EF6\u4E4B\u9593\u7684\u540C\u6B65\u6EFE\u52D5").addToggle((toggle) => toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
       this.plugin.settings.enabled = value;
       await this.plugin.saveSettings();
@@ -584,23 +584,14 @@ var SyncScrollSettingTab = class extends import_obsidian.PluginSettingTab {
       this.plugin.settings.startLineB = Math.max(0, lineNumber - 1);
       await this.plugin.saveSettings();
     }));
-    containerEl.createEl("h3", { text: "\u4F7F\u7528\u8AAA\u660E" });
-    const instructions = containerEl.createEl("div");
-    instructions.innerHTML = `
-			<p><strong>\u57FA\u672C\u4F7F\u7528\uFF1A</strong></p>
-			<ul>
-				<li>1. \u958B\u555F\u5169\u500B\u6587\u4EF6\u7684\u5206\u5C4F\u8996\u5716</li>
-				<li>2. \u4F7F\u7528\u547D\u4EE4\u9762\u677F\u6216\u9EDE\u64CA\u72C0\u614B\u6B04\u5207\u63DB\u540C\u6B65\u6EFE\u52D5</li>
-				<li>3. \u5728\u4EFB\u4E00\u6587\u4EF6\u4E2D\u6EFE\u52D5\uFF0C\u53E6\u4E00\u6587\u4EF6\u6703\u81EA\u52D5\u540C\u6B65</li>
-			</ul>
-			<p><strong>\u8D77\u59CB\u884C\u540C\u6B65\uFF1A</strong></p>
-			<ul>
-				<li>1. \u5728\u6587\u4EF6A\u4E2D\u5C07\u5149\u6A19\u79FB\u5230\u60F3\u8981\u7684\u8D77\u59CB\u884C</li>
-				<li>2. \u57F7\u884C"\u8A2D\u5B9A\u6587\u4EF6A\u8D77\u59CB\u884C"\u547D\u4EE4</li>
-				<li>3. \u5728\u6587\u4EF6B\u4E2D\u5C07\u5149\u6A19\u79FB\u5230\u60F3\u8981\u7684\u8D77\u59CB\u884C</li>
-				<li>4. \u57F7\u884C"\u8A2D\u5B9A\u6587\u4EF6B\u8D77\u59CB\u884C"\u547D\u4EE4</li>
-				<li>5. \u73FE\u5728\u6EFE\u52D5\u6703\u5F9E\u8A2D\u5B9A\u7684\u8D77\u59CB\u884C\u958B\u59CB\u540C\u6B65</li>
-			</ul>
-		`;
+    new import_obsidian.Setting(containerEl).setName("\u4F7F\u7528\u8AAA\u660E").setHeading();
+    const instructions = containerEl.createDiv();
+    const addSection = (title, items) => {
+      instructions.createEl("p").createEl("strong", { text: title });
+      const ul = instructions.createEl("ul");
+      items.forEach((item) => ul.createEl("li", { text: item }));
+    };
+    addSection("\u57FA\u672C\u4F7F\u7528\uFF1A", ["1. \u958B\u555F\u5169\u500B\u6587\u4EF6\u7684\u5206\u5C4F\u8996\u5716", "2. \u4F7F\u7528\u547D\u4EE4\u9762\u677F\u6216\u9EDE\u64CA\u72C0\u614B\u6B04\u5207\u63DB\u540C\u6B65\u6EFE\u52D5", "3. \u5728\u4EFB\u4E00\u6587\u4EF6\u4E2D\u6EFE\u52D5\uFF0C\u53E6\u4E00\u6587\u4EF6\u6703\u81EA\u52D5\u540C\u6B65"]);
+    addSection("\u8D77\u59CB\u884C\u540C\u6B65\uFF1A", ["1. \u5728\u6587\u4EF6A\u4E2D\u5C07\u5149\u6A19\u79FB\u5230\u60F3\u8981\u7684\u8D77\u59CB\u884C", "2. \u57F7\u884C\u300C\u8A2D\u5B9A\u6587\u4EF6A\u8D77\u59CB\u884C\u300D\u547D\u4EE4", "3. \u5728\u6587\u4EF6B\u4E2D\u5C07\u5149\u6A19\u79FB\u5230\u60F3\u8981\u7684\u8D77\u59CB\u884C", "4. \u57F7\u884C\u300C\u8A2D\u5B9A\u6587\u4EF6B\u8D77\u59CB\u884C\u300D\u547D\u4EE4", "5. \u73FE\u5728\u6EFE\u52D5\u6703\u5F9E\u8A2D\u5B9A\u7684\u8D77\u59CB\u884C\u958B\u59CB\u540C\u6B65"]);
   }
 };

@@ -1,4 +1,7 @@
-# 更新日誌
+# Changelog
+
+## 1.2.1
+- 修正 Obsidian 市集自動檢查錯誤：狀態列改用 CSS class、設定頁標題改用 Setting heading、說明改用 createEl 建立。
 
 所有重要的變更都會記錄在這個文件中。
 
